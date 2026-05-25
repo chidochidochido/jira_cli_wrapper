@@ -237,6 +237,8 @@ def get_issues_for_profile(profile_name, env_vars):
                 issues.append({"key": parts[0].strip(), "summary": ""})
         return issues
     except subprocess.CalledProcessError as e:
+        if "No result found" in e.stderr:
+            return []
         print(f"Error fetching issues: {e.stderr}", file=sys.stderr)
         return []
     except FileNotFoundError:
