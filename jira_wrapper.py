@@ -200,6 +200,97 @@ def select_query_interactively(queries, profile_name):
             print("\nOperation cancelled.")
             sys.exit(0)
 
+def get_issues_for_profile(profile_name, env_vars):
+    """Retrieves unresolved issues (key and summary) for the active profile."""
+    queries = load_queries(profile_name)
+    jql = None
+    
+    # Try to find a query in the profile containing "issue list" and "-q"
+    for name, content in queries.items():
+        if "issue list" in content and "-q" in content:
+            import re
+            match = re.search(r'-q\s+["\'](.*?)["\']', content)
+            if match:
+                jql = match.group(1)
+                break
+                
+    # Fallback to defaults if no custom query is configured
+    if not jql:
+        jql = "resolution = Unresolved AND assignee = currentuser()"
+
+    cmd = ["jira", "issue", "list", "-q", jql, "--plain", "--no-headers", "--columns", "key,summary"]
+    
+    env = os.environ.copy()
+    env.update(env_vars)
+    
+    try:
+        result = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True)
+        lines = result.stdout.strip().split('\n')
+        issues = []
+        for line in lines:
+            if not line.strip():
+                continue
+            parts = line.split('\t')
+            if len(parts) >= 2:
+                issues.append({"key": parts[0].strip(), "summary": parts[1].strip()})
+            elif len(parts) == 1:
+                issues.append({"key": parts[0].strip(), "summary": ""})
+        return issues
+    except subprocess.CalledProcessError as e:
+        print(f"Error fetching issues: {e.stderr}", file=sys.stderr)
+        return []
+    except FileNotFoundError:
+        print("Error: The 'jira' executable was not found in your system PATH.", file=sys.stderr)
+        sys.exit(127)
+
+def add_comment_interactively(profile_name, env_vars):
+    """Retrieves issues, presents them in a menu, prompts for a comment, and runs the add comment CLI command."""
+    print("Fetching unresolved issues...")
+    issues = get_issues_for_profile(profile_name, env_vars)
+    
+    if not issues:
+        print(f"No unresolved issues found for profile '{profile_name}'.")
+        return
+        
+    print(f"\nSelect an issue to comment on ({profile_name}):")
+    for idx, issue in enumerate(issues, 1):
+        print(f"  [{idx}] {issue['key']} - {issue['summary']}")
+        
+    selected_issue = None
+    while True:
+        try:
+            choice = input(f"Enter choice (1-{len(issues)}): ").strip()
+            if not choice:
+                continue
+            choice_idx = int(choice) - 1
+            if 0 <= choice_idx < len(issues):
+                selected_issue = issues[choice_idx]
+                break
+            else:
+                print(f"Please enter a number between 1 and {len(issues)}.")
+        except ValueError:
+            print("Invalid input. Please enter a number.")
+        except (KeyboardInterrupt, EOFError):
+            print("\nOperation cancelled.")
+            return
+
+    issue_key = selected_issue['key']
+    issue_summary = selected_issue['summary']
+    print(f"\nSelected Issue: {issue_key} ({issue_summary})")
+    
+    try:
+        comment = input("Enter comment to add: ").strip()
+        if not comment:
+            print("Comment cannot be empty. Cancelled.")
+            return
+    except (KeyboardInterrupt, EOFError):
+        print("\nOperation cancelled.")
+        return
+
+    print(f"Adding comment to {issue_key}...")
+    jira_args = ["issue", "comment", "add", issue_key, comment]
+    execute_jira(jira_args, env_vars)
+
 def execute_jira(jira_args, extra_env):
     """Executes the jira CLI subprocess with the injected environment variables."""
     # Copy current environment and overlay our profile variables
@@ -268,17 +359,21 @@ def main():
         interactive_profile = True
         args = args[1:]
 
-    # If no arguments are provided, trigger fully interactive mode (profile + command/query)
+    # If no arguments are provided, trigger fully interactive mode (profile + command/query/comment)
     if not args and not interactive_profile:
         profile_name = select_profile_interactively(profiles)
         print(f"Selected profile: {profile_name}")
         
+        profile_data = profiles[profile_name]
+        env_vars = get_env_vars_for_profile(profile_data)
+
         print("Choose command type:")
         print("  [1] Enter command arguments manually")
         print("  [2] Run a predefined query")
+        print("  [3] Add a comment to an issue interactively")
         while True:
             try:
-                cmd_type = input("Select choice (1-2): ").strip()
+                cmd_type = input("Select choice (1-3): ").strip()
                 if cmd_type == "1":
                     cmd_input = input("Enter Jira command (e.g. 'issue list'): ").strip()
                     if not cmd_input:
@@ -299,6 +394,9 @@ def main():
                     else:
                         jira_args = shlex.split(query_content)
                     break
+                elif cmd_type == "3":
+                    add_comment_interactively(profile_name, env_vars)
+                    sys.exit(0)
             except (KeyboardInterrupt, EOFError):
                 print("\nOperation cancelled.")
                 sys.exit(0)
@@ -306,6 +404,9 @@ def main():
         profile_name = select_profile_interactively(profiles)
         print(f"Selected profile: {profile_name}")
         
+        profile_data = profiles[profile_name]
+        env_vars = get_env_vars_for_profile(profile_data)
+
         # If there are arguments after --menu, check if it's -pq or a normal command
         if args:
             jira_args = args
@@ -313,9 +414,10 @@ def main():
             print("Choose command type:")
             print("  [1] Enter command arguments manually")
             print("  [2] Run a predefined query")
+            print("  [3] Add a comment to an issue interactively")
             while True:
                 try:
-                    cmd_type = input("Select choice (1-2): ").strip()
+                    cmd_type = input("Select choice (1-3): ").strip()
                     if cmd_type == "1":
                         cmd_input = input("Enter Jira command (e.g. 'issue list'): ").strip()
                         if not cmd_input:
@@ -336,6 +438,9 @@ def main():
                         else:
                             jira_args = shlex.split(query_content)
                         break
+                    elif cmd_type == "3":
+                        add_comment_interactively(profile_name, env_vars)
+                        sys.exit(0)
                 except (KeyboardInterrupt, EOFError):
                     print("\nOperation cancelled.")
                     sys.exit(0)
@@ -356,6 +461,14 @@ def main():
                 print("and no valid default profile is configured.", file=sys.stderr)
                 print_profiles(profiles, default_profile)
                 sys.exit(1)
+
+    profile_data = profiles[profile_name]
+    env_vars = get_env_vars_for_profile(profile_data)
+
+    # Route interactive commenting if requested
+    if jira_args and jira_args[0] in ("comment", "-c"):
+        add_comment_interactively(profile_name, env_vars)
+        sys.exit(0)
 
     # Process predefined query if requested via -pq or --predefined
     if jira_args and jira_args[0] in ("-pq", "--predefined"):
@@ -392,9 +505,6 @@ def main():
                     jira_args = shlex.split(query_content)
             else:
                 sys.exit(1)
-
-    profile_data = profiles[profile_name]
-    env_vars = get_env_vars_for_profile(profile_data)
 
     execute_jira(jira_args, env_vars)
 

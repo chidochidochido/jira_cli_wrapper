@@ -95,7 +95,13 @@ python jira_wrapper.py --debug-env work
     ```bash
     python jira_wrapper.py work -pq
     ```
-*   **Fully Interactive Mode (Select Profile & choose Custom Command or Predefined Query via menus):**
+*   **Interactive Commenting on Issues:**
+    ```bash
+    python jira_wrapper.py work comment
+    # or
+    python jira_wrapper.py work -c
+    ```
+*   **Fully Interactive Mode (Select Profile & choose Custom, Predefined Query, or Comment via menus):**
     ```bash
     python jira_wrapper.py
     ```
