@@ -5,6 +5,7 @@ import json
 import subprocess
 
 CONFIG_PATH = os.path.expanduser("~/.jira-profiles.json")
+QUERIES_PATH = os.path.expanduser("~/.jira-queries.json")
 
 def load_config():
     """Loads profiles configuration. Creates a template file if it doesn't exist."""
@@ -81,16 +82,123 @@ def print_usage(profiles, default_profile):
     print("========================")
     print("Wraps the 'jira' CLI command, dynamically setting environment variables for different profiles.")
     print("\nUsage:")
-    print("  python jira_wrapper.py <profile_name> <jira_commands...>")
-    print("  python jira_wrapper.py <jira_commands...> (uses default profile)")
+    print("  python jira_wrapper.py <profile_name> <jira_commands...>                  (Inline profile)")
+    print("  python jira_wrapper.py <profile_name> -pq \"<query_name>\"                  (Run predefined query)")
+    print("  python jira_wrapper.py <profile_name> -pq                                 (Select predefined query from menu)")
+    print("  python jira_wrapper.py <jira_commands...>                                (Uses default profile)")
+    print("  python jira_wrapper.py --menu <jira_commands...>                         (Select profile via menu)")
+    print("  python jira_wrapper.py                                                   (Fully interactive: profile & command/query menus)")
     print("\nOptions:")
+    print("  -m, --menu              Select profile interactively from a menu")
+    print("  -pq, --predefined       Run a predefined query from ~/.jira-queries.json")
     print("  -l, --list, list        List all configured profiles")
     print("  --debug-env <profile>   Debug/print environment variables that will be set for a profile")
     print("  -h, --help, help        Show this help message")
-    print("\nConfig File:")
-    print(f"  {CONFIG_PATH}")
+    print("\nConfig Files:")
+    print(f"  Profiles: {CONFIG_PATH}")
+    print(f"  Queries:  {QUERIES_PATH}")
     print("\nConfigured Profiles:")
     print_profiles(profiles, default_profile, indent="  ")
+
+def select_profile_interactively(profiles):
+    """Presents a menu to select a profile interactively."""
+    profile_names = list(profiles.keys())
+    if not profile_names:
+        print("Error: No profiles configured in ~/.jira-profiles.json", file=sys.stderr)
+        sys.exit(1)
+        
+    print("Available Jira Profiles:")
+    for idx, name in enumerate(profile_names, 1):
+        print(f"  [{idx}] {name}")
+        
+    while True:
+        try:
+            choice = input(f"Select profile (1-{len(profile_names)}): ").strip()
+            if not choice:
+                continue
+            choice_idx = int(choice) - 1
+            if 0 <= choice_idx < len(profile_names):
+                return profile_names[choice_idx]
+            else:
+                print(f"Please enter a number between 1 and {len(profile_names)}.")
+        except ValueError:
+            print("Invalid input. Please enter a number.")
+        except (KeyboardInterrupt, EOFError):
+            print("\nOperation cancelled.")
+            sys.exit(0)
+
+def load_queries(profile_name=None):
+    """Loads predefined queries. Creates a template file if it doesn't exist."""
+    if not os.path.exists(QUERIES_PATH):
+        template = {
+            "work": {
+                "My Work Open Issues": 'issue list -q "project = WORK AND resolution = Unresolved AND assignee = currentuser()"'
+            },
+            "personal": {
+                "My Personal Tasks": 'issue list -q "resolution = Unresolved AND assignee = currentuser()"'
+            },
+            "global": {
+                "All Open Bugs": 'issue list -q "issuetype = Bug AND status = Open"'
+            }
+        }
+        try:
+            with open(QUERIES_PATH, 'w', encoding='utf-8') as f:
+                json.dump(template, f, indent=2)
+            print(f"Created template predefined queries at: {QUERIES_PATH}")
+            print("Please edit this file to configure your predefined commands/queries.")
+        except Exception as e:
+            print(f"Warning: Could not create template queries file: {e}", file=sys.stderr)
+        return template.get(profile_name, {}) if profile_name else template
+
+    try:
+        with open(QUERIES_PATH, 'r', encoding='utf-8') as f:
+            all_queries = json.load(f)
+            
+            if not all_queries:
+                return {}
+                
+            # Check if this is the grouped JSON structure (dict of dicts)
+            first_val = next(iter(all_queries.values())) if all_queries else None
+            if isinstance(first_val, dict):
+                profile_queries = all_queries.get(profile_name, {}) if profile_name else {}
+                global_queries = all_queries.get("global", {})
+                merged = {}
+                merged.update(global_queries)
+                merged.update(profile_queries)
+                return merged
+            else:
+                # Flat structure (backward compatibility fallback)
+                return all_queries
+    except Exception as e:
+        print(f"Error reading queries file at {QUERIES_PATH}: {e}", file=sys.stderr)
+        return {}
+
+def select_query_interactively(queries, profile_name):
+    """Presents a menu to select a predefined query interactively."""
+    query_names = list(queries.keys())
+    if not query_names:
+        print(f"Error: No predefined queries configured for profile '{profile_name}' in {QUERIES_PATH}", file=sys.stderr)
+        return None
+        
+    print(f"Available Predefined Queries for profile '{profile_name}':")
+    for idx, name in enumerate(query_names, 1):
+        print(f"  [{idx}] {name}")
+        
+    while True:
+        try:
+            choice = input(f"Select query (1-{len(query_names)}): ").strip()
+            if not choice:
+                continue
+            choice_idx = int(choice) - 1
+            if 0 <= choice_idx < len(query_names):
+                return query_names[choice_idx]
+            else:
+                print(f"Please enter a number between 1 and {len(query_names)}.")
+        except ValueError:
+            print("Invalid input. Please enter a number.")
+        except (KeyboardInterrupt, EOFError):
+            print("\nOperation cancelled.")
+            sys.exit(0)
 
 def execute_jira(jira_args, extra_env):
     """Executes the jira CLI subprocess with the injected environment variables."""
@@ -123,17 +231,17 @@ def main():
     args = sys.argv[1:]
 
     # Help command
-    if not args or args[0] in ("-h", "--help", "help"):
+    if args and args[0] in ("-h", "--help", "help"):
         print_usage(profiles, default_profile)
         sys.exit(0)
 
     # List command
-    if args[0] in ("-l", "--list", "list"):
+    if args and args[0] in ("-l", "--list", "list"):
         print_profiles(profiles, default_profile)
         sys.exit(0)
 
     # Debug env command
-    if args[0] == "--debug-env":
+    if args and args[0] == "--debug-env":
         if len(args) < 2:
             print("Error: --debug-env requires a profile name.", file=sys.stderr)
             print("Usage: python jira_wrapper.py --debug-env <profile_name>", file=sys.stderr)
@@ -154,22 +262,136 @@ def main():
             print(f"  {k} = {val}")
         sys.exit(0)
 
-    # Determine profile and commands
-    first_arg = args[0]
-    
-    if first_arg in profiles:
-        profile_name = first_arg
-        jira_args = args[1:]
-    else:
-        # If first argument is not a known profile, check if a default profile is set
-        if default_profile and default_profile in profiles:
-            profile_name = default_profile
+    # Check for interactive menu request
+    interactive_profile = False
+    if args and args[0] in ("--menu", "-m"):
+        interactive_profile = True
+        args = args[1:]
+
+    # If no arguments are provided, trigger fully interactive mode (profile + command/query)
+    if not args and not interactive_profile:
+        profile_name = select_profile_interactively(profiles)
+        print(f"Selected profile: {profile_name}")
+        
+        print("Choose command type:")
+        print("  [1] Enter command arguments manually")
+        print("  [2] Run a predefined query")
+        while True:
+            try:
+                cmd_type = input("Select choice (1-2): ").strip()
+                if cmd_type == "1":
+                    cmd_input = input("Enter Jira command (e.g. 'issue list'): ").strip()
+                    if not cmd_input:
+                        print("No command entered. Exiting.")
+                        sys.exit(0)
+                    import shlex
+                    jira_args = shlex.split(cmd_input)
+                    break
+                elif cmd_type == "2":
+                    queries = load_queries(profile_name)
+                    selected_query = select_query_interactively(queries, profile_name)
+                    if not selected_query:
+                        sys.exit(1)
+                    query_content = queries[selected_query]
+                    import shlex
+                    if isinstance(query_content, list):
+                        jira_args = query_content
+                    else:
+                        jira_args = shlex.split(query_content)
+                    break
+            except (KeyboardInterrupt, EOFError):
+                print("\nOperation cancelled.")
+                sys.exit(0)
+    elif interactive_profile:
+        profile_name = select_profile_interactively(profiles)
+        print(f"Selected profile: {profile_name}")
+        
+        # If there are arguments after --menu, check if it's -pq or a normal command
+        if args:
             jira_args = args
         else:
-            print(f"Error: Command starts with '{first_arg}', which is not a recognized profile name,", file=sys.stderr)
-            print("and no valid default profile is configured.", file=sys.stderr)
-            print_profiles(profiles, default_profile)
-            sys.exit(1)
+            print("Choose command type:")
+            print("  [1] Enter command arguments manually")
+            print("  [2] Run a predefined query")
+            while True:
+                try:
+                    cmd_type = input("Select choice (1-2): ").strip()
+                    if cmd_type == "1":
+                        cmd_input = input("Enter Jira command (e.g. 'issue list'): ").strip()
+                        if not cmd_input:
+                            print("No command entered. Exiting.")
+                            sys.exit(0)
+                        import shlex
+                        jira_args = shlex.split(cmd_input)
+                        break
+                    elif cmd_type == "2":
+                        queries = load_queries(profile_name)
+                        selected_query = select_query_interactively(queries, profile_name)
+                        if not selected_query:
+                            sys.exit(1)
+                        query_content = queries[selected_query]
+                        import shlex
+                        if isinstance(query_content, list):
+                            jira_args = query_content
+                        else:
+                            jira_args = shlex.split(query_content)
+                        break
+                except (KeyboardInterrupt, EOFError):
+                    print("\nOperation cancelled.")
+                    sys.exit(0)
+    else:
+        # Determine profile and commands inline
+        first_arg = args[0]
+        
+        if first_arg in profiles:
+            profile_name = first_arg
+            jira_args = args[1:]
+        else:
+            # If first argument is not a known profile, check if a default profile is set
+            if default_profile and default_profile in profiles:
+                profile_name = default_profile
+                jira_args = args
+            else:
+                print(f"Error: Command starts with '{first_arg}', which is not a recognized profile name,", file=sys.stderr)
+                print("and no valid default profile is configured.", file=sys.stderr)
+                print_profiles(profiles, default_profile)
+                sys.exit(1)
+
+    # Process predefined query if requested via -pq or --predefined
+    if jira_args and jira_args[0] in ("-pq", "--predefined"):
+        queries = load_queries(profile_name)
+        if len(jira_args) > 1:
+            query_name = jira_args[1]
+            if query_name in queries:
+                query_content = queries[query_name]
+                import shlex
+                if isinstance(query_content, list):
+                    jira_args = query_content
+                else:
+                    jira_args = shlex.split(query_content)
+            else:
+                print(f"Error: Predefined query '{query_name}' not found for profile '{profile_name}' in {QUERIES_PATH}", file=sys.stderr)
+                selected_query = select_query_interactively(queries, profile_name)
+                if selected_query:
+                    query_content = queries[selected_query]
+                    import shlex
+                    if isinstance(query_content, list):
+                        jira_args = query_content
+                    else:
+                        jira_args = shlex.split(query_content)
+                else:
+                    sys.exit(1)
+        else:
+            selected_query = select_query_interactively(queries, profile_name)
+            if selected_query:
+                query_content = queries[selected_query]
+                import shlex
+                if isinstance(query_content, list):
+                    jira_args = query_content
+                else:
+                    jira_args = shlex.split(query_content)
+            else:
+                sys.exit(1)
 
     profile_data = profiles[profile_name]
     env_vars = get_env_vars_for_profile(profile_data)

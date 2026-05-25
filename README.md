@@ -18,9 +18,8 @@ A simple Python wrapper for the [Jira CLI (by Ankit Pokhrel)](https://github.com
 
 ## Configuration
 
-On its first execution, the script automatically creates a template configuration file at **`~/.jira-profiles.json`** (e.g., `C:\Users\<username>\.jira-profiles.json`).
-
-### Configuration Schema:
+### 1. Profiles Config (`~/.jira-profiles.json`)
+Stores the mapping of server profiles, configuration files, and authentication tokens:
 ```json
 {
   "default_profile": "work",
@@ -35,6 +34,19 @@ On its first execution, the script automatically creates a template configuratio
       "api_token": "YOUR_PERSONAL_API_TOKEN_HERE",
       "auth_type": "bearer"
     }
+  }
+}
+```
+
+### 2. Predefined Queries Config (`~/.jira-queries.json`)
+Stores shortcuts/aliases for long JQL queries or complex commands:
+```json
+{
+  "work": {
+    "My Work Open Issues": "issue list -q \"project = WORK AND resolution = Unresolved AND assignee = currentuser()\""
+  },
+  "global": {
+    "All Open Bugs": "issue list -q \"issuetype = Bug AND status = Open\""
   }
 }
 ```
@@ -61,13 +73,31 @@ python jira_wrapper.py --debug-env work
 
 ### 4. Execute Commands
 
-*   **Explicit Profile Selection:**
+*   **Explicit Profile Selection (Inline):**
     ```bash
     python jira_wrapper.py work issue list
     ```
-*   **Default Profile Execution:**
+*   **Default Profile Execution (Inline):**
     ```bash
     python jira_wrapper.py issue list
+    ```
+*   **Interactive Profile Selection (Menu) with Inline Command:**
+    ```bash
+    python jira_wrapper.py --menu issue list
+    # or
+    python jira_wrapper.py -m issue list
+    ```
+*   **Run Predefined Query by Name:**
+    ```bash
+    python jira_wrapper.py work -pq "My Work Open Issues"
+    ```
+*   **Run Predefined Query Selected from Menu:**
+    ```bash
+    python jira_wrapper.py work -pq
+    ```
+*   **Fully Interactive Mode (Select Profile & choose Custom Command or Predefined Query via menus):**
+    ```bash
+    python jira_wrapper.py
     ```
 
 ---
