@@ -16,12 +16,14 @@ def load_config():
                 "work": {
                     "config_file": "~/.config/jira/work.yml",
                     "api_token": "YOUR_WORK_API_TOKEN_HERE",
-                    "auth_type": "bearer"
+                    "auth_type": "bearer",
+                    "server": "https://your-domain.atlassian.net"
                 },
                 "personal": {
                     "config_file": "~/.config/jira/personal.yml",
                     "api_token": "YOUR_PERSONAL_API_TOKEN_HERE",
-                    "auth_type": "bearer"
+                    "auth_type": "bearer",
+                    "server": "https://your-domain.atlassian.net"
                 }
             }
         }
@@ -83,14 +85,18 @@ def print_usage(profiles, default_profile):
     print("Wraps the 'jira' CLI command, dynamically setting environment variables for different profiles.")
     print("\nUsage:")
     print("  python jira_wrapper.py <profile_name> <jira_commands...>                  (Inline profile)")
+    print("  python jira_wrapper.py <profile_name> comment                             (Interactive commenting on issues)")
+    print("  python jira_wrapper.py <profile_name> xml <issue_key> [output_file]       (Download issue details in XML format)")
     print("  python jira_wrapper.py <profile_name> -pq \"<query_name>\"                  (Run predefined query)")
     print("  python jira_wrapper.py <profile_name> -pq                                 (Select predefined query from menu)")
     print("  python jira_wrapper.py <jira_commands...>                                (Uses default profile)")
     print("  python jira_wrapper.py --menu <jira_commands...>                         (Select profile via menu)")
-    print("  python jira_wrapper.py                                                   (Fully interactive: profile & command/query menus)")
+    print("  python jira_wrapper.py                                                   (Fully interactive: profile & command menus)")
     print("\nOptions:")
     print("  -m, --menu              Select profile interactively from a menu")
     print("  -pq, --predefined       Run a predefined query from ~/.jira-queries.json")
+    print("  -c, comment             Add a comment to an issue interactively")
+    print("  -x, xml                 Download ticket contents in XML format using curl")
     print("  -l, --list, list        List all configured profiles")
     print("  --debug-env <profile>   Debug/print environment variables that will be set for a profile")
     print("  -h, --help, help        Show this help message")
@@ -305,6 +311,98 @@ def add_comment_interactively(profile_name, env_vars):
     jira_args = ["issue", "comment", "add", issue_key, comment]
     execute_jira(jira_args, env_vars)
 
+def download_xml(profile_name, issue_key, output_file, profile_data):
+    """Downloads ticket contents in XML format using curl."""
+    server = profile_data.get("server")
+    if not server:
+        print(f"Error: No 'server' URL configured for profile '{profile_name}' in ~/.jira-profiles.json", file=sys.stderr)
+        print("Please edit the configuration and add a 'server' key (e.g. \"server\": \"https://jira.company.com\").", file=sys.stderr)
+        sys.exit(1)
+        
+    api_token = profile_data.get("api_token")
+    auth_type = profile_data.get("auth_type", "bearer")
+    
+    if not api_token:
+        print(f"Error: No 'api_token' configured for profile '{profile_name}' in ~/.jira-profiles.json", file=sys.stderr)
+        sys.exit(1)
+        
+    # Standardize server URL (remove trailing slash)
+    server = server.rstrip("/")
+    url = f"{server}/si/jira.issueviews:issue-xml/{issue_key}/{issue_key}.xml"
+    
+    # Formulate curl command
+    cmd = ["curl", "-sL", url]
+    
+    if auth_type == "bearer":
+        cmd.extend(["-H", f"Authorization: Bearer {api_token}"])
+    else:
+        # Prompt for username if not found in profile
+        username = profile_data.get("username")
+        if not username:
+            try:
+                username = input("Enter Jira username/email: ").strip()
+            except (KeyboardInterrupt, EOFError):
+                print("\nOperation cancelled.")
+                sys.exit(0)
+        cmd.extend(["-u", f"{username}:{api_token}"])
+        
+    cmd.extend(["-o", output_file])
+    
+    print(f"Downloading XML for {issue_key} from {server}...")
+    try:
+        subprocess.run(cmd, check=True)
+        print(f"Successfully downloaded ticket to {output_file}")
+    except subprocess.CalledProcessError as e:
+        print(f"Error executing curl to download XML: {e}", file=sys.stderr)
+        sys.exit(1)
+    except FileNotFoundError:
+        print("Error: The 'curl' executable was not found in your system PATH.", file=sys.stderr)
+        sys.exit(127)
+
+def download_xml_interactively(profile_name, env_vars, profile_data):
+    """Retrieves issues, presents them in a menu, prompts for output file, and downloads XML."""
+    print("Fetching unresolved issues...")
+    issues = get_issues_for_profile(profile_name, env_vars)
+    
+    if not issues:
+        print(f"No unresolved issues found for profile '{profile_name}'.")
+        return
+        
+    print(f"\nSelect an issue to download XML ({profile_name}):")
+    for idx, issue in enumerate(issues, 1):
+        print(f"  [{idx}] {issue['key']} - {issue['summary']}")
+        
+    selected_issue = None
+    while True:
+        try:
+            choice = input(f"Enter choice (1-{len(issues)}): ").strip()
+            if not choice:
+                continue
+            choice_idx = int(choice) - 1
+            if 0 <= choice_idx < len(issues):
+                selected_issue = issues[choice_idx]
+                break
+            else:
+                print(f"Please enter a number between 1 and {len(issues)}.")
+        except ValueError:
+            print("Invalid input. Please enter a number.")
+        except (KeyboardInterrupt, EOFError):
+            print("\nOperation cancelled.")
+            return
+
+    issue_key = selected_issue['key']
+    default_output = f"{issue_key}.xml"
+    
+    try:
+        output_file = input(f"Enter destination filename (default: {default_output}): ").strip()
+        if not output_file:
+            output_file = default_output
+    except (KeyboardInterrupt, EOFError):
+        print("\nOperation cancelled.")
+        return
+
+    download_xml(profile_name, issue_key, output_file, profile_data)
+
 def execute_jira(jira_args, extra_env):
     """Executes the jira CLI subprocess with the injected environment variables."""
     # Copy current environment and overlay our profile variables
@@ -373,7 +471,7 @@ def main():
         interactive_profile = True
         args = args[1:]
 
-    # If no arguments are provided, trigger fully interactive mode (profile + command/query/comment)
+    # If no arguments are provided, trigger fully interactive mode (profile + command/query/comment/xml)
     if not args and not interactive_profile:
         profile_name = select_profile_interactively(profiles)
         print(f"Selected profile: {profile_name}")
@@ -385,9 +483,10 @@ def main():
         print("  [1] Enter command arguments manually")
         print("  [2] Run a predefined query")
         print("  [3] Add a comment to an issue interactively")
+        print("  [4] Download issue XML interactively")
         while True:
             try:
-                cmd_type = input("Select choice (1-3): ").strip()
+                cmd_type = input("Select choice (1-4): ").strip()
                 if cmd_type == "1":
                     cmd_input = input("Enter Jira command (e.g. 'issue list'): ").strip()
                     if not cmd_input:
@@ -411,6 +510,9 @@ def main():
                 elif cmd_type == "3":
                     add_comment_interactively(profile_name, env_vars)
                     sys.exit(0)
+                elif cmd_type == "4":
+                    download_xml_interactively(profile_name, env_vars, profile_data)
+                    sys.exit(0)
             except (KeyboardInterrupt, EOFError):
                 print("\nOperation cancelled.")
                 sys.exit(0)
@@ -429,9 +531,10 @@ def main():
             print("  [1] Enter command arguments manually")
             print("  [2] Run a predefined query")
             print("  [3] Add a comment to an issue interactively")
+            print("  [4] Download issue XML interactively")
             while True:
                 try:
-                    cmd_type = input("Select choice (1-3): ").strip()
+                    cmd_type = input("Select choice (1-4): ").strip()
                     if cmd_type == "1":
                         cmd_input = input("Enter Jira command (e.g. 'issue list'): ").strip()
                         if not cmd_input:
@@ -454,6 +557,9 @@ def main():
                         break
                     elif cmd_type == "3":
                         add_comment_interactively(profile_name, env_vars)
+                        sys.exit(0)
+                    elif cmd_type == "4":
+                        download_xml_interactively(profile_name, env_vars, profile_data)
                         sys.exit(0)
                 except (KeyboardInterrupt, EOFError):
                     print("\nOperation cancelled.")
@@ -482,6 +588,25 @@ def main():
     # Route interactive commenting if requested
     if jira_args and jira_args[0] in ("comment", "-c"):
         add_comment_interactively(profile_name, env_vars)
+        sys.exit(0)
+
+    # Route XML download if requested
+    if jira_args and jira_args[0] in ("xml", "-x"):
+        if len(jira_args) < 2:
+            try:
+                issue_key = input("Enter Jira issue key (e.g. SRR630GM17-26626): ").strip()
+                if not issue_key:
+                    print("Issue key cannot be empty. Exiting.")
+                    sys.exit(1)
+            except (KeyboardInterrupt, EOFError):
+                print("\nOperation cancelled.")
+                sys.exit(0)
+            output_file = f"{issue_key}.xml"
+        else:
+            issue_key = jira_args[1]
+            output_file = jira_args[2] if len(jira_args) > 2 else f"{issue_key}.xml"
+            
+        download_xml(profile_name, issue_key, output_file, profile_data)
         sys.exit(0)
 
     # Process predefined query if requested via -pq or --predefined
