@@ -203,22 +203,34 @@ def select_query_interactively(queries, profile_name):
 def get_issues_for_profile(profile_name, env_vars):
     """Retrieves unresolved issues (key and summary) for the active profile."""
     queries = load_queries(profile_name)
-    jql = None
+    cmd_args = None
     
-    # Try to find a query in the profile containing "issue list" and "-q"
+    # 1. Search for a query containing "--plain"
     for name, content in queries.items():
-        if "issue list" in content and "-q" in content:
-            import re
-            match = re.search(r'-q\s+["\'](.*?)["\']', content)
-            if match:
-                jql = match.group(1)
+        if "--plain" in content:
+            import shlex
+            cmd_args = shlex.split(content)
+            # Remove existing columns/no-headers option if present to avoid duplication
+            cmd_args = [arg for arg in cmd_args if not arg.startswith(("--columns", "--no-headers"))]
+            cmd_args.extend(["--no-headers", "--columns", "key,summary"])
+            break
+            
+    # 2. Fallback to any query containing "issue list"
+    if not cmd_args:
+        for name, content in queries.items():
+            if "issue list" in content:
+                import shlex
+                cmd_args = shlex.split(content)
+                cmd_args = [arg for arg in cmd_args if not arg.startswith(("--columns", "--no-headers", "--plain"))]
+                cmd_args.extend(["--plain", "--no-headers", "--columns", "key,summary"])
                 break
                 
-    # Fallback to defaults if no custom query is configured
-    if not jql:
+    # 3. Default fallback if no custom queries exist
+    if not cmd_args:
         jql = "resolution = Unresolved AND assignee = currentuser()"
+        cmd_args = ["issue", "list", "-q", jql, "--plain", "--no-headers", "--columns", "key,summary"]
 
-    cmd = ["jira", "issue", "list", "-q", jql, "--plain", "--no-headers", "--columns", "key,summary"]
+    cmd = ["jira"] + cmd_args
     
     env = os.environ.copy()
     env.update(env_vars)
