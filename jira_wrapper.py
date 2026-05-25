@@ -86,7 +86,9 @@ def print_usage(profiles, default_profile):
     print("\nUsage:")
     print("  python jira_wrapper.py <profile_name> <jira_commands...>                  (Inline profile)")
     print("  python jira_wrapper.py <profile_name> comment                             (Interactive commenting on issues)")
+    print("  python jira_wrapper.py <profile_name> comment <issue_key> [comment_text]  (Inline/interactive comment on issue)")
     print("  python jira_wrapper.py <profile_name> xml <issue_key> [output_file]       (Download issue details in XML format)")
+    print("  python jira_wrapper.py <profile_name> xml-all                             (Download XML of all unresolved issues)")
     print("  python jira_wrapper.py <profile_name> -pq \"<query_name>\"                  (Run predefined query)")
     print("  python jira_wrapper.py <profile_name> -pq                                 (Select predefined query from menu)")
     print("  python jira_wrapper.py <jira_commands...>                                (Uses default profile)")
@@ -95,8 +97,9 @@ def print_usage(profiles, default_profile):
     print("\nOptions:")
     print("  -m, --menu              Select profile interactively from a menu")
     print("  -pq, --predefined       Run a predefined query from ~/.jira-queries.json")
-    print("  -c, comment             Add a comment to an issue interactively")
+    print("  -c, comment             Add a comment to an issue interactively/inline")
     print("  -x, xml                 Download ticket contents in XML format using curl")
+    print("  -xa, xml-all            Download XML of all unresolved issues for a profile")
     print("  -l, --list, list        List all configured profiles")
     print("  --debug-env <profile>   Debug/print environment variables that will be set for a profile")
     print("  -h, --help, help        Show this help message")
@@ -263,40 +266,42 @@ def get_issues_for_profile(profile_name, env_vars):
         print("Error: The 'jira' executable was not found in your system PATH.", file=sys.stderr)
         sys.exit(127)
 
-def add_comment_interactively(profile_name, env_vars):
+def add_comment_interactively(profile_name, env_vars, issue_key=None):
     """Retrieves issues, presents them in a menu, prompts for a comment, and runs the add comment CLI command."""
-    print("Fetching unresolved issues...")
-    issues = get_issues_for_profile(profile_name, env_vars)
-    
-    if not issues:
-        print(f"No unresolved issues found for profile '{profile_name}'.")
-        return
+    if not issue_key:
+        print("Fetching unresolved issues...")
+        issues = get_issues_for_profile(profile_name, env_vars)
         
-    print(f"\nSelect an issue to comment on ({profile_name}):")
-    for idx, issue in enumerate(issues, 1):
-        print(f"  [{idx}] {issue['key']} - {issue['summary']}")
-        
-    selected_issue = None
-    while True:
-        try:
-            choice = input(f"Enter choice (1-{len(issues)}): ").strip()
-            if not choice:
-                continue
-            choice_idx = int(choice) - 1
-            if 0 <= choice_idx < len(issues):
-                selected_issue = issues[choice_idx]
-                break
-            else:
-                print(f"Please enter a number between 1 and {len(issues)}.")
-        except ValueError:
-            print("Invalid input. Please enter a number.")
-        except (KeyboardInterrupt, EOFError):
-            print("\nOperation cancelled.")
+        if not issues:
+            print(f"No unresolved issues found for profile '{profile_name}'.")
             return
-
-    issue_key = selected_issue['key']
-    issue_summary = selected_issue['summary']
-    print(f"\nSelected Issue: {issue_key} ({issue_summary})")
+            
+        print(f"\nSelect an issue to comment on ({profile_name}):")
+        for idx, issue in enumerate(issues, 1):
+            print(f"  [{idx}] {issue['key']} - {issue['summary']}")
+            
+        selected_issue = None
+        while True:
+            try:
+                choice = input(f"Enter choice (1-{len(issues)}): ").strip()
+                if not choice:
+                    continue
+                choice_idx = int(choice) - 1
+                if 0 <= choice_idx < len(issues):
+                    selected_issue = issues[choice_idx]
+                    break
+                else:
+                    print(f"Please enter a number between 1 and {len(issues)}.")
+            except ValueError:
+                print("Invalid input. Please enter a number.")
+            except (KeyboardInterrupt, EOFError):
+                print("\nOperation cancelled.")
+                return
+        issue_key = selected_issue['key']
+        issue_summary = selected_issue['summary']
+        print(f"\nSelected Issue: {issue_key} ({issue_summary})")
+    else:
+        print(f"\nTarget Issue: {issue_key}")
     
     try:
         comment = input("Enter comment to add: ").strip()
@@ -403,6 +408,56 @@ def download_xml_interactively(profile_name, env_vars, profile_data):
 
     download_xml(profile_name, issue_key, output_file, profile_data)
 
+def download_all_xml(profile_name, env_vars, profile_data):
+    """Retrieves all unresolved issues and downloads their XML files."""
+    print("Fetching unresolved issues...")
+    issues = get_issues_for_profile(profile_name, env_vars)
+    
+    if not issues:
+        print(f"No unresolved issues found for profile '{profile_name}'.")
+        return
+        
+    print(f"\nFound {len(issues)} unresolved issues for profile '{profile_name}'. Starting download...")
+    success_count = 0
+    
+    for idx, issue in enumerate(issues, 1):
+        key = issue['key']
+        dest = f"{key}.xml"
+        print(f"[{idx}/{len(issues)}] ", end="")
+        try:
+            server = profile_data.get("server")
+            if not server:
+                print(f"Error: No 'server' URL configured for profile '{profile_name}' in ~/.jira-profiles.json", file=sys.stderr)
+                return
+                
+            api_token = profile_data.get("api_token")
+            auth_type = profile_data.get("auth_type", "bearer")
+            
+            if not api_token:
+                print(f"Error: No 'api_token' configured for profile '{profile_name}' in ~/.jira-profiles.json", file=sys.stderr)
+                return
+                
+            server = server.rstrip("/")
+            url = f"{server}/si/jira.issueviews:issue-xml/{key}/{key}.xml"
+            
+            cmd = ["curl", "-sL", url]
+            if auth_type == "bearer":
+                cmd.extend(["-H", f"Authorization: Bearer {api_token}"])
+            else:
+                username = profile_data.get("username")
+                if not username:
+                    username = ""
+                cmd.extend(["-u", f"{username}:{api_token}"])
+            cmd.extend(["-o", dest])
+            
+            subprocess.run(cmd, check=True)
+            print(f"Successfully downloaded {key} -> {dest}")
+            success_count += 1
+        except Exception as e:
+            print(f"Failed to download {key}: {e}", file=sys.stderr)
+            
+    print(f"\nCompleted: Successfully downloaded {success_count}/{len(issues)} XML files.")
+
 def execute_jira(jira_args, extra_env):
     """Executes the jira CLI subprocess with the injected environment variables."""
     # Copy current environment and overlay our profile variables
@@ -484,9 +539,10 @@ def main():
         print("  [2] Run a predefined query")
         print("  [3] Add a comment to an issue interactively")
         print("  [4] Download issue XML interactively")
+        print("  [5] Download XML of all unresolved issues")
         while True:
             try:
-                cmd_type = input("Select choice (1-4): ").strip()
+                cmd_type = input("Select choice (1-5): ").strip()
                 if cmd_type == "1":
                     cmd_input = input("Enter Jira command (e.g. 'issue list'): ").strip()
                     if not cmd_input:
@@ -513,6 +569,9 @@ def main():
                 elif cmd_type == "4":
                     download_xml_interactively(profile_name, env_vars, profile_data)
                     sys.exit(0)
+                elif cmd_type == "5":
+                    download_all_xml(profile_name, env_vars, profile_data)
+                    sys.exit(0)
             except (KeyboardInterrupt, EOFError):
                 print("\nOperation cancelled.")
                 sys.exit(0)
@@ -532,9 +591,10 @@ def main():
             print("  [2] Run a predefined query")
             print("  [3] Add a comment to an issue interactively")
             print("  [4] Download issue XML interactively")
+            print("  [5] Download XML of all unresolved issues")
             while True:
                 try:
-                    cmd_type = input("Select choice (1-4): ").strip()
+                    cmd_type = input("Select choice (1-5): ").strip()
                     if cmd_type == "1":
                         cmd_input = input("Enter Jira command (e.g. 'issue list'): ").strip()
                         if not cmd_input:
@@ -561,6 +621,9 @@ def main():
                     elif cmd_type == "4":
                         download_xml_interactively(profile_name, env_vars, profile_data)
                         sys.exit(0)
+                    elif cmd_type == "5":
+                        download_all_xml(profile_name, env_vars, profile_data)
+                        sys.exit(0)
                 except (KeyboardInterrupt, EOFError):
                     print("\nOperation cancelled.")
                     sys.exit(0)
@@ -585,12 +648,21 @@ def main():
     profile_data = profiles[profile_name]
     env_vars = get_env_vars_for_profile(profile_data)
 
-    # Route interactive commenting if requested
+    # Route comment command
     if jira_args and jira_args[0] in ("comment", "-c"):
-        add_comment_interactively(profile_name, env_vars)
-        sys.exit(0)
+        if len(jira_args) >= 3:
+            issue_key = jira_args[1]
+            comment = " ".join(jira_args[2:])
+            print(f"Adding comment to {issue_key}...")
+            execute_jira(["issue", "comment", "add", issue_key, comment], env_vars)
+        elif len(jira_args) == 2:
+            add_comment_interactively(profile_name, env_vars, issue_key=jira_args[1])
+            sys.exit(0)
+        else:
+            add_comment_interactively(profile_name, env_vars)
+            sys.exit(0)
 
-    # Route XML download if requested
+    # Route XML download command
     if jira_args and jira_args[0] in ("xml", "-x"):
         if len(jira_args) < 2:
             try:
@@ -607,6 +679,11 @@ def main():
             output_file = jira_args[2] if len(jira_args) > 2 else f"{issue_key}.xml"
             
         download_xml(profile_name, issue_key, output_file, profile_data)
+        sys.exit(0)
+
+    # Route Bulk XML download command
+    if jira_args and jira_args[0] in ("xml-all", "-xa"):
+        download_all_xml(profile_name, env_vars, profile_data)
         sys.exit(0)
 
     # Process predefined query if requested via -pq or --predefined

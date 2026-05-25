@@ -101,7 +101,27 @@ python jira_wrapper.py --debug-env work
     # or
     python jira_wrapper.py work -c
     ```
-*   **Fully Interactive Mode (Select Profile & choose Custom, Predefined Query, or Comment via menus):**
+*   **Semi-interactive Commenting on a Specific Issue:**
+    Prompts only for the comment body text:
+    ```bash
+    python jira_wrapper.py work comment KEY-123
+    ```
+*   **Fully Inline Commenting (No Prompts):**
+    ```bash
+    python jira_wrapper.py work comment KEY-123 "Here is a comment to post directly"
+    ```
+*   **Download XML for a Single Issue:**
+    ```bash
+    python jira_wrapper.py work xml KEY-123 [output_file.xml]
+    ```
+*   **Download XML for All Unresolved Issues:**
+    Downloads the XML representation for every unresolved issue matching the profile's query:
+    ```bash
+    python jira_wrapper.py work xml-all
+    # or
+    python jira_wrapper.py work -xa
+    ```
+*   **Fully Interactive Mode (Select Profile & choose command, predefined query, comment, or XML download via menus):**
     ```bash
     python jira_wrapper.py
     ```
