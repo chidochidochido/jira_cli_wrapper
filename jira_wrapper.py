@@ -304,11 +304,12 @@ def add_comment_interactively(profile_name, env_vars, issue_key=None):
         print(f"\nTarget Issue: {issue_key}")
     
     try:
-        comment = input("Enter comment to add: ").strip()
+        print("Enter comment to add (Press Ctrl+Z then Enter on a new line to submit):")
+        comment = sys.stdin.read().strip()
         if not comment:
             print("Comment cannot be empty. Cancelled.")
             return
-    except (KeyboardInterrupt, EOFError):
+    except KeyboardInterrupt:
         print("\nOperation cancelled.")
         return
 
